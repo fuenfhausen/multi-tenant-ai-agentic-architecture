@@ -4,7 +4,7 @@
 # Azure Developer CLI
 .azure/
 
-# Bicep build artifacts
+# Bicep build artifacts (legacy)
 *.json.bak
 
 # PowerShell
@@ -25,7 +25,16 @@ Thumbs.db
 *.swo
 *~
 
-# Terraform (if used alongside Bicep)
+# Terraform
 .terraform/
 *.tfstate
 *.tfstate.*
+*.tfplan
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc

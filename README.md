@@ -141,26 +141,30 @@ multi-tenant-ai-agentic-architecture/
 ├── README.md                          # This file
 ├── azure.yaml                         # Azure Developer CLI configuration
 │
-├── infra/                             # Infrastructure as Code (Bicep)
-│   ├── main.bicep                     # Main orchestrator
-│   ├── main.bicepparam                # Parameters file
-│   ├── modules/
-│   │   ├── apim.bicep                 # API Management gateway
-│   │   ├── ai-foundry.bicep           # Microsoft Foundry resources
-│   │   ├── monitoring.bicep           # App Insights + Log Analytics
-│   │   ├── keyvault.bicep             # Key Vault for secrets
-│   │   ├── tenant-product.bicep       # Per-tenant product & subscription
-│   │   └── apim-backends.bicep        # Backend pool configuration
-│   └── types.bicep                    # Shared type definitions
+├── infra/                             # Infrastructure as Code (Terraform)
+│   ├── providers.tf                   # Provider configuration (azurerm + azapi)
+│   ├── variables.tf                   # Input variable definitions
+│   ├── terraform.tfvars               # Default parameter values
+│   ├── main.tf                        # Main orchestrator
+│   ├── outputs.tf                     # Root outputs
+│   └── modules/
+│       ├── apim/
+│       │   └── main.tf                # API Management gateway (azapi, Basicv2)
+│       ├── ai-foundry/
+│       │   └── main.tf                # Microsoft Foundry / AI Services
+│       ├── monitoring/
+│       │   └── main.tf                # App Insights + Log Analytics
+│       ├── keyvault/
+│       │   └── main.tf                # Key Vault for secrets
+│       ├── tenant-product/
+│       │   ├── main.tf                # Per-tenant product & subscription
+│       │   └── tenant-policy.xml.tftpl # Tenant policy template
+│       └── apim-backends/
+│           └── main.tf                # Backend pool configuration
 │
 ├── policies/                          # APIM Policy files
 │   ├── global-policy.xml              # Global gateway policy
-│   ├── tenant-isolation-policy.xml    # Tenant identification & routing
-│   ├── token-rate-limit-policy.xml    # Per-tenant token limits
-│   ├── content-safety-policy.xml      # Content safety filtering
-│   ├── semantic-cache-policy.xml      # Tenant-scoped semantic caching
-│   ├── emit-metrics-policy.xml        # Token usage metrics emission
-│   └── load-balance-policy.xml        # Backend load balancing & retry
+│   └── api-policy.xml                 # API-level multi-tenant policy
 │
 ├── monitoring/                        # Observability
 │   ├── dashboards/
@@ -193,16 +197,27 @@ multi-tenant-ai-agentic-architecture/
 
 ```bash
 # Login to Azure
+az login
+
+# Create the resource group
+az group create --name rg-mtaigateway --location eastus2
+
+# Initialize Terraform
+cd infra
+terraform init
+
+# Review the deployment plan
+terraform plan -out=tfplan
+
+# Apply the infrastructure
+terraform apply tfplan
+```
+
+Alternatively, using Azure Developer CLI:
+
+```bash
 azd auth login
-
-# Provision all infrastructure
 azd provision
-
-# Or using Azure CLI directly
-az deployment sub create \
-  --location eastus2 \
-  --template-file infra/main.bicep \
-  --parameters infra/main.bicepparam
 ```
 
 ### Onboard a New Tenant

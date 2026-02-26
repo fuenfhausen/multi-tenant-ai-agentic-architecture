@@ -5,9 +5,8 @@ metadata:
   template: multi-tenant-ai-gateway
 
 infra:
-  provider: bicep
+  provider: terraform
   path: infra
-  module: main
 
 # No application services to deploy — this is infrastructure-only.
 # Tenant applications connect to the APIM gateway externally.
