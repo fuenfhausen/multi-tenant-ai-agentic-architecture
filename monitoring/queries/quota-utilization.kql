@@ -1,0 +1,46 @@
+// ============================================================================
+// Quota Utilization Tracking — KQL Query
+//
+// Tracks how much of each tenant's allocated token quota is being consumed.
+// Helps identify tenants approaching their limits and inform capacity planning.
+// ============================================================================
+
+// Current hour quota utilization per tenant
+// NOTE: Tenant TPM limits are defined in APIM product configuration.
+//       Update the quotaLookup below to match your tenant configurations.
+let quotaLookup = datatable(TenantId: string, AllocatedTPM: long) [
+    "contoso", 10000,
+    "fabrikam", 50000,
+    "adventureworks", 5000
+];
+customMetrics
+| where name startswith "aigateway"
+| where timestamp > ago(1h)
+| extend TenantId = tostring(customDimensions["Tenant ID"])
+| where isnotempty(TenantId) and TenantId != "unknown"
+| summarize
+    TokensUsedLastHour = sum(value),
+    RequestCount = count(),
+    PeakMinuteTokens = max(value)
+  by TenantId
+| join kind=inner quotaLookup on TenantId
+| extend
+    // TPM is per minute, so the hourly budget is TPM * 60
+    HourlyBudget = AllocatedTPM * 60,
+    UtilizationPercent = round(100.0 * TokensUsedLastHour / (AllocatedTPM * 60), 1),
+    PeakMinuteUtilization = round(100.0 * PeakMinuteTokens / AllocatedTPM, 1)
+| project
+    TenantId,
+    AllocatedTPM,
+    TokensUsedLastHour,
+    HourlyBudget,
+    UtilizationPercent,
+    PeakMinuteUtilization,
+    RequestCount,
+    Status = case(
+        UtilizationPercent > 90, "🔴 Critical — near limit",
+        UtilizationPercent > 70, "🟡 Warning — high usage",
+        UtilizationPercent > 50, "🟢 Normal — moderate usage",
+        "⚪ Low — underutilized"
+    )
+| order by UtilizationPercent desc

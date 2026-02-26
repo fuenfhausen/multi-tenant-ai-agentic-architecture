@@ -1,0 +1,96 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2020-09-01/tenantDeploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "description": "Multi-Tenant AI Gateway Usage Dashboard. Deploy to Azure Portal for real-time tenant monitoring."
+  },
+  "properties": {
+    "lenses": {
+      "0": {
+        "order": 0,
+        "parts": {
+          "0": {
+            "position": { "x": 0, "y": 0, "colSpan": 6, "rowSpan": 4 },
+            "metadata": {
+              "type": "Extension/Microsoft_OperationsManagementSuite_Workspace/PartType/LogsDashboardPart",
+              "settings": {
+                "content": {
+                  "Query": "customMetrics\n| where name startswith 'aigateway'\n| where timestamp > ago(24h)\n| extend TenantId = tostring(customDimensions['Tenant ID'])\n| where isnotempty(TenantId) and TenantId != 'unknown'\n| summarize TotalTokens = sum(value) by TenantId, bin(timestamp, 1h)\n| render timechart",
+                  "PartTitle": "Token Usage by Tenant (24h)",
+                  "PartSubTitle": "Hourly token consumption per tenant"
+                }
+              }
+            }
+          },
+          "1": {
+            "position": { "x": 6, "y": 0, "colSpan": 6, "rowSpan": 4 },
+            "metadata": {
+              "type": "Extension/Microsoft_OperationsManagementSuite_Workspace/PartType/LogsDashboardPart",
+              "settings": {
+                "content": {
+                  "Query": "customMetrics\n| where name startswith 'aigateway'\n| where timestamp > ago(7d)\n| extend TenantId = tostring(customDimensions['Tenant ID']),\n         Model = tostring(customDimensions['Model'])\n| where isnotempty(TenantId) and TenantId != 'unknown'\n| summarize TotalTokens = sum(value) by TenantId, Model\n| extend EstCostUSD = case(\n    Model == 'gpt-4o', TotalTokens * 0.000005,\n    Model == 'gpt-4o-mini', TotalTokens * 0.00000015,\n    TotalTokens * 0.000001)\n| project TenantId, Model, TotalTokens, EstCostUSD = round(EstCostUSD, 4)\n| order by EstCostUSD desc\n| render barchart",
+                  "PartTitle": "Estimated Cost by Tenant & Model (7d)",
+                  "PartSubTitle": "Cost allocation for chargeback"
+                }
+              }
+            }
+          },
+          "2": {
+            "position": { "x": 0, "y": 4, "colSpan": 6, "rowSpan": 4 },
+            "metadata": {
+              "type": "Extension/Microsoft_OperationsManagementSuite_Workspace/PartType/LogsDashboardPart",
+              "settings": {
+                "content": {
+                  "Query": "requests\n| where timestamp > ago(24h)\n| extend TenantId = tostring(customDimensions['X-Tenant-Id'])\n| where isnotempty(TenantId)\n| summarize\n    TotalRequests = count(),\n    Errors = countif(resultCode !startswith '2'),\n    RateLimited = countif(resultCode == '429')\n  by TenantId, bin(timestamp, 1h)\n| render timechart",
+                  "PartTitle": "Request Volume & Errors by Tenant (24h)",
+                  "PartSubTitle": "Includes rate-limited (429) requests"
+                }
+              }
+            }
+          },
+          "3": {
+            "position": { "x": 6, "y": 4, "colSpan": 6, "rowSpan": 4 },
+            "metadata": {
+              "type": "Extension/Microsoft_OperationsManagementSuite_Workspace/PartType/LogsDashboardPart",
+              "settings": {
+                "content": {
+                  "Query": "requests\n| where timestamp > ago(24h)\n| extend TenantId = tostring(customDimensions['X-Tenant-Id'])\n| where isnotempty(TenantId)\n| summarize\n    AvgLatency = avg(duration),\n    P95Latency = percentile(duration, 95),\n    P99Latency = percentile(duration, 99)\n  by TenantId, bin(timestamp, 1h)\n| render timechart",
+                  "PartTitle": "Response Latency by Tenant (24h)",
+                  "PartSubTitle": "Average, P95, and P99 latency in ms"
+                }
+              }
+            }
+          },
+          "4": {
+            "position": { "x": 0, "y": 8, "colSpan": 12, "rowSpan": 4 },
+            "metadata": {
+              "type": "Extension/Microsoft_OperationsManagementSuite_Workspace/PartType/LogsDashboardPart",
+              "settings": {
+                "content": {
+                  "Query": "customMetrics\n| where name startswith 'aigateway'\n| where timestamp > ago(1h)\n| extend TenantId = tostring(customDimensions['Tenant ID'])\n| where isnotempty(TenantId) and TenantId != 'unknown'\n| summarize TokensUsed = sum(value) by TenantId\n| extend QuotaTPM = case(\n    TenantId == 'contoso', 10000,\n    TenantId == 'fabrikam', 50000,\n    TenantId == 'adventureworks', 5000,\n    10000)\n| extend Utilization = round(100.0 * TokensUsed / (QuotaTPM * 60), 1)\n| project TenantId, TokensUsed, HourlyBudget = QuotaTPM * 60, Utilization\n| order by Utilization desc",
+                  "PartTitle": "Quota Utilization Summary (Last Hour)",
+                  "PartSubTitle": "Percentage of allocated token budget consumed"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "metadata": {
+      "model": {
+        "timeRange": {
+          "value": { "relative": { "duration": 24, "timeUnit": 1 } },
+          "type": "MsPortalFx.Composition.Configuration.ValueTypes.TimeRange"
+        }
+      }
+    }
+  },
+  "name": "Multi-Tenant AI Gateway Dashboard",
+  "type": "Microsoft.Portal/dashboards",
+  "location": "eastus2",
+  "tags": {
+    "hidden-title": "Multi-Tenant AI Gateway Dashboard",
+    "project": "multi-tenant-ai-gateway"
+  }
+}

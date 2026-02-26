@@ -1,0 +1,31 @@
+# Multi-Tenant AI Gateway Architecture
+# .gitignore
+
+# Azure Developer CLI
+.azure/
+
+# Bicep build artifacts
+*.json.bak
+
+# PowerShell
+*.ps1xml
+
+# Environment files with secrets
+.env
+.env.*
+!.env.example
+
+# OS files
+Thumbs.db
+.DS_Store
+
+# Editor files
+.vscode/settings.json
+*.swp
+*.swo
+*~
+
+# Terraform (if used alongside Bicep)
+.terraform/
+*.tfstate
+*.tfstate.*

@@ -1,0 +1,73 @@
+// ============================================================================
+// Anomaly Detection — KQL Query
+//
+// Detects unusual usage patterns per tenant:
+//   - Sudden token usage spikes
+//   - Unusual error rate increases
+//   - Abnormal request patterns
+// ============================================================================
+
+// Detect tenants with token usage > 2 standard deviations above their mean
+let timeRange = 7d;
+let lookback = 30d;
+// Calculate baseline per tenant (rolling 30-day average)
+let baseline = customMetrics
+| where name startswith "aigateway"
+| where timestamp > ago(lookback) and timestamp < ago(timeRange)
+| extend TenantId = tostring(customDimensions["Tenant ID"])
+| where isnotempty(TenantId) and TenantId != "unknown"
+| summarize
+    BaselineAvgTokensPerHour = avg(value),
+    BaselineStdDev = stdev(value)
+  by TenantId;
+// Current period usage
+let current = customMetrics
+| where name startswith "aigateway"
+| where timestamp > ago(timeRange)
+| extend TenantId = tostring(customDimensions["Tenant ID"])
+| where isnotempty(TenantId) and TenantId != "unknown"
+| summarize
+    CurrentTokens = sum(value),
+    CurrentAvgTokensPerHour = avg(value),
+    HoursActive = dcount(bin(timestamp, 1h))
+  by TenantId;
+// Identify anomalies
+current
+| join kind=inner baseline on TenantId
+| extend
+    ZScore = iff(BaselineStdDev > 0,
+        (CurrentAvgTokensPerHour - BaselineAvgTokensPerHour) / BaselineStdDev,
+        0.0),
+    PercentageIncrease = round(100.0 * (CurrentAvgTokensPerHour - BaselineAvgTokensPerHour) / BaselineAvgTokensPerHour, 1)
+| where ZScore > 2.0 or PercentageIncrease > 200
+| project
+    TenantId,
+    CurrentTokens,
+    CurrentAvgTokensPerHour = round(CurrentAvgTokensPerHour, 0),
+    BaselineAvgTokensPerHour = round(BaselineAvgTokensPerHour, 0),
+    ZScore = round(ZScore, 2),
+    PercentageIncrease,
+    Severity = case(
+        ZScore > 3.0, "Critical",
+        ZScore > 2.5, "High",
+        "Medium"
+    )
+| order by ZScore desc
+
+// ============================================================================
+// Detect abnormal error rate spikes
+// ============================================================================
+
+// requests
+// | where timestamp > ago(1h)
+// | extend TenantId = tostring(customDimensions["X-Tenant-Id"])
+// | where isnotempty(TenantId)
+// | summarize
+//     TotalRequests = count(),
+//     Errors = countif(resultCode !startswith "2"),
+//     RateLimited429 = countif(resultCode == "429")
+//   by TenantId, bin(timestamp, 5m)
+// | extend ErrorRate = round(100.0 * Errors / TotalRequests, 1)
+// | where ErrorRate > 20 or RateLimited429 > 10
+// | project timestamp, TenantId, TotalRequests, Errors, ErrorRate, RateLimited429
+// | order by ErrorRate desc

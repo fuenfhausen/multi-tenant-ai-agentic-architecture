@@ -1,0 +1,47 @@
+// ============================================================================
+// Tenant Usage Summary — KQL Query
+//
+// Provides an overview of AI usage across all tenants including
+// total tokens, request counts, error rates, and latency metrics.
+// ============================================================================
+
+// Comprehensive tenant usage dashboard (last 7 days)
+let timeRange = 7d;
+let tokenData = customMetrics
+| where name startswith "aigateway"
+| where timestamp > ago(timeRange)
+| extend TenantId = tostring(customDimensions["Tenant ID"]),
+         Model = tostring(customDimensions["Model"])
+| where isnotempty(TenantId) and TenantId != "unknown"
+| summarize
+    TotalTokens = sum(value),
+    TokenRequestCount = count()
+  by TenantId;
+let requestData = requests
+| where timestamp > ago(timeRange)
+| extend TenantId = tostring(customDimensions["X-Tenant-Id"])
+| where isnotempty(TenantId)
+| summarize
+    TotalRequests = count(),
+    SuccessfulRequests = countif(resultCode startswith "2"),
+    FailedRequests = countif(resultCode !startswith "2"),
+    RateLimited = countif(resultCode == "429"),
+    AvgLatencyMs = round(avg(duration), 1),
+    P95LatencyMs = round(percentile(duration, 95), 1),
+    P99LatencyMs = round(percentile(duration, 99), 1)
+  by TenantId;
+tokenData
+| join kind=leftouter requestData on TenantId
+| project
+    TenantId,
+    TotalTokens,
+    TotalRequests,
+    SuccessfulRequests,
+    FailedRequests,
+    RateLimited,
+    ErrorRate = round(100.0 * FailedRequests / TotalRequests, 2),
+    AvgLatencyMs,
+    P95LatencyMs,
+    P99LatencyMs,
+    AvgTokensPerRequest = round(1.0 * TotalTokens / TokenRequestCount, 0)
+| order by TotalTokens desc

@@ -1,0 +1,63 @@
+// ============================================================================
+// Per-Tenant Cost Analysis — KQL Query
+//
+// Calculates estimated token cost per tenant, per model, per day.
+// Run in Log Analytics workspace connected to Application Insights.
+// ============================================================================
+
+// Token usage and estimated cost by tenant and model (daily)
+customMetrics
+| where name startswith "aigateway"
+| where timestamp > ago(30d)
+| extend TenantId = tostring(customDimensions["Tenant ID"]),
+         Model = tostring(customDimensions["Model"]),
+         Operation = tostring(customDimensions["Operation"]),
+         SubscriptionId = tostring(customDimensions["Subscription ID"])
+| where isnotempty(TenantId) and TenantId != "unknown"
+| summarize
+    TotalTokens = sum(value),
+    RequestCount = count(),
+    AvgTokensPerRequest = avg(value)
+  by TenantId, Model, bin(timestamp, 1d)
+| extend EstimatedCostUSD = case(
+    // GPT-4o pricing (blended input/output estimate)
+    Model == "gpt-4o", TotalTokens * 0.000005,
+    // GPT-4o-mini pricing
+    Model == "gpt-4o-mini", TotalTokens * 0.00000015,
+    // Embeddings pricing
+    Model == "text-embedding-3-large", TotalTokens * 0.00000013,
+    // Default fallback
+    TotalTokens * 0.000001
+  )
+| project
+    Date = timestamp,
+    TenantId,
+    Model,
+    TotalTokens,
+    RequestCount,
+    AvgTokensPerRequest = round(AvgTokensPerRequest, 0),
+    EstimatedCostUSD = round(EstimatedCostUSD, 4)
+| order by TenantId asc, Date desc, EstimatedCostUSD desc
+
+// ============================================================================
+// Monthly cost summary per tenant
+// ============================================================================
+
+// customMetrics
+// | where name startswith "aigateway"
+// | where timestamp > ago(30d)
+// | extend TenantId = tostring(customDimensions["Tenant ID"]),
+//          Model = tostring(customDimensions["Model"])
+// | where isnotempty(TenantId) and TenantId != "unknown"
+// | summarize TotalTokens = sum(value) by TenantId, Model
+// | extend EstimatedCostUSD = case(
+//     Model == "gpt-4o", TotalTokens * 0.000005,
+//     Model == "gpt-4o-mini", TotalTokens * 0.00000015,
+//     Model == "text-embedding-3-large", TotalTokens * 0.00000013,
+//     TotalTokens * 0.000001)
+// | summarize
+//     TotalTokens = sum(TotalTokens),
+//     TotalCostUSD = round(sum(EstimatedCostUSD), 2),
+//     ModelsUsed = make_set(Model)
+//   by TenantId
+// | order by TotalCostUSD desc

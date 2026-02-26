@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Azure/azure-dev/main/schemas/v1.0/azure.yaml.json
+
+name: multi-tenant-ai-gateway
+metadata:
+  template: multi-tenant-ai-gateway
+
+infra:
+  provider: bicep
+  path: infra
+  module: main
+
+# No application services to deploy — this is infrastructure-only.
+# Tenant applications connect to the APIM gateway externally.

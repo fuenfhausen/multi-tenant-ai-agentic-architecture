@@ -1,0 +1,192 @@
+<!--
+  ============================================================================
+  API-Level Policy — Multi-Tenant AI Gateway
+  
+  Applied to ALL requests across ALL tenants. Tenant-specific rate limits are
+  applied at the Product level (see tenant-product.bicep).
+  
+  This policy handles:
+    1. Managed identity authentication to AI Foundry backends
+    2. Tenant identification and context propagation
+    3. Content safety filtering
+    4. Semantic caching (scoped per tenant)
+    5. Token usage metrics emission (per tenant)
+    6. Load balancing with retry
+  ============================================================================
+-->
+<policies>
+    <inbound>
+        <base />
+
+        <!-- ================================================================
+             1. TENANT IDENTIFICATION
+             Extract tenant ID from the product (set by product-level policy)
+             or from subscription context. This ensures all downstream logic
+             is tenant-aware.
+             ================================================================ -->
+        <set-variable name="tenantId" value="@{
+            var tenantHeader = context.Request.Headers.GetValueOrDefault("X-Tenant-Id", "");
+            if (!string.IsNullOrEmpty(tenantHeader)) return tenantHeader;
+            // Fallback: derive from subscription/product
+            return context.Subscription?.Id ?? "unknown";
+        }" />
+
+        <!-- ================================================================
+             2. MANAGED IDENTITY AUTHENTICATION
+             Authenticate to Azure AI Services using APIM's system-assigned
+             managed identity. No API keys are stored or transmitted.
+             ================================================================ -->
+        <authentication-managed-identity
+            resource="https://cognitiveservices.azure.com"
+            output-token-variable-name="managed-id-access-token"
+            ignore-error="false" />
+        <set-header name="Authorization" exists-action="override">
+            <value>@("Bearer " + (string)context.Variables["managed-id-access-token"])</value>
+        </set-header>
+        <!-- Remove any client-provided api-key to prevent key leakage to backend -->
+        <set-header name="api-key" exists-action="delete" />
+
+        <!-- ================================================================
+             3. CONTENT SAFETY
+             Filter harmful content and detect jailbreak attempts.
+             Protects all tenants from generating harmful output.
+             ================================================================ -->
+        <!--
+        Uncomment when Azure AI Content Safety resource is configured:
+        <llm-content-safety backend-id="content-safety-backend" shield-prompt="true">
+            <categories output-type="EightSeverityLevels">
+                <category name="Hate" threshold="4" />
+                <category name="Sexual" threshold="4" />
+                <category name="SelfHarm" threshold="4" />
+                <category name="Violence" threshold="4" />
+            </categories>
+        </llm-content-safety>
+        -->
+
+        <!-- ================================================================
+             4. SEMANTIC CACHING (tenant-scoped)
+             Cache similar prompts per-tenant to reduce costs and latency.
+             The counter-key includes tenant ID to prevent cross-tenant
+             cache leakage.
+             ================================================================ -->
+        <!--
+        Uncomment when embeddings backend is confirmed working:
+        <azure-openai-semantic-cache-lookup
+            score-threshold="0.8"
+            embeddings-backend-id="embeddings-backend"
+            embeddings-backend-auth="system-assigned">
+            <vary-by>@((string)context.Variables["tenantId"])</vary-by>
+        </azure-openai-semantic-cache-lookup>
+        -->
+
+        <!-- ================================================================
+             5. BACKEND ROUTING
+             Route to the AI Foundry backend pool for load balancing.
+             ================================================================ -->
+        <set-backend-service backend-id="ai-foundry-backend" />
+
+        <!-- ================================================================
+             6. TOKEN METRICS EMISSION
+             Emit per-tenant token usage metrics to Application Insights.
+             These custom dimensions enable per-tenant cost dashboards.
+             ================================================================ -->
+        <azure-openai-emit-token-metric namespace="aigateway">
+            <dimension name="Tenant ID" value="@((string)context.Variables["tenantId"])" />
+            <dimension name="Subscription ID" value="@(context.Subscription.Id)" />
+            <dimension name="API ID" value="@(context.Api.Id)" />
+            <dimension name="Model" value="@(context.Request.MatchedParameters["deployment-id"])" />
+            <dimension name="Client IP" value="@(context.Request.IpAddress)" />
+            <dimension name="Operation" value="@(context.Operation.Id)" />
+        </azure-openai-emit-token-metric>
+
+    </inbound>
+
+    <backend>
+        <!-- ================================================================
+             LOAD BALANCING WITH RETRY
+             Retry on 429 (rate limited) or 503 (unavailable) by cycling
+             through the backend pool.
+             ================================================================ -->
+        <retry count="2" interval="1" first-fast-retry="true"
+            condition="@(context.Response.StatusCode == 429 || context.Response.StatusCode == 503)">
+            <set-backend-service backend-id="ai-foundry-backend" />
+            <forward-request buffer-request-body="true" />
+        </retry>
+    </backend>
+
+    <outbound>
+        <!-- ================================================================
+             SEMANTIC CACHE STORE (tenant-scoped)
+             Store the response in the tenant-scoped cache.
+             ================================================================ -->
+        <!--
+        Uncomment when semantic caching is enabled:
+        <azure-openai-semantic-cache-store duration="120" />
+        -->
+
+        <!-- Inject tenant ID into response headers for client-side tracking -->
+        <set-header name="X-Tenant-Id" exists-action="override">
+            <value>@((string)context.Variables["tenantId"])</value>
+        </set-header>
+
+        <!-- Inject request tracing ID for support and debugging -->
+        <set-header name="X-Request-Id" exists-action="override">
+            <value>@(context.RequestId.ToString())</value>
+        </set-header>
+
+        <base />
+    </outbound>
+
+    <on-error>
+        <!-- ================================================================
+             ERROR HANDLING
+             Return structured error responses with tenant context.
+             ================================================================ -->
+        <set-header name="X-Tenant-Id" exists-action="override">
+            <value>@((string)context.Variables.GetValueOrDefault<string>("tenantId", "unknown"))</value>
+        </set-header>
+
+        <!-- Return 429 with retry-after for rate limit errors -->
+        <choose>
+            <when condition="@(context.Response.StatusCode == 429)">
+                <return-response>
+                    <set-status code="429" reason="Too Many Requests" />
+                    <set-header name="Content-Type" exists-action="override">
+                        <value>application/json</value>
+                    </set-header>
+                    <set-header name="Retry-After" exists-action="override">
+                        <value>60</value>
+                    </set-header>
+                    <set-body>@{
+                        return new JObject(
+                            new JProperty("error", new JObject(
+                                new JProperty("code", "429"),
+                                new JProperty("message", "Token or request rate limit exceeded for your tenant. Please retry after the specified interval."),
+                                new JProperty("tenantId", (string)context.Variables.GetValueOrDefault<string>("tenantId", "unknown"))
+                            ))
+                        ).ToString();
+                    }</set-body>
+                </return-response>
+            </when>
+            <when condition="@(context.Response.StatusCode == 503)">
+                <return-response>
+                    <set-status code="503" reason="Service Unavailable" />
+                    <set-header name="Content-Type" exists-action="override">
+                        <value>application/json</value>
+                    </set-header>
+                    <set-body>@{
+                        return new JObject(
+                            new JProperty("error", new JObject(
+                                new JProperty("code", "503"),
+                                new JProperty("message", "AI backend service is temporarily unavailable. Please retry shortly."),
+                                new JProperty("tenantId", (string)context.Variables.GetValueOrDefault<string>("tenantId", "unknown"))
+                            ))
+                        ).ToString();
+                    }</set-body>
+                </return-response>
+            </when>
+        </choose>
+
+        <base />
+    </on-error>
+</policies>
